@@ -55,3 +55,49 @@ models:
     columns:
       - name: ticket_id
         tests: [unique, not_null]
+
+  - name: stg_base_connaissances
+    description: "Fiches de connaissance telles que reçues, avec diffusion, statut et version."
+    columns:
+      - name: fiche_id
+        tests: [not_null]
+      - name: diffusion
+        tests:
+          - not_null
+          - accepted_values: {values: [client, interne]}
+      - name: statut
+        tests:
+          - not_null
+          - accepted_values: {values: [brouillon, en_vigueur, obsolete]}
+      - name: version
+        tests: [not_null]
+      - name: contenu
+        tests: [not_null]
+
+  - name: tickets_entrainement
+    description: "Tickets clos hors jeu de test ; chaque ligne a au moins une cible annotée."
+    columns:
+      - name: ticket_id
+        tests: [unique, not_null]
+      - name: categorie
+        tests:
+          - relationships: {to: ref('ref_categories'), field: categorie}
+      - name: urgence
+        tests:
+          - accepted_values: {values: [haute, normale, basse]}
+
+  - name: tickets_a_traiter
+    description: "Tickets nouveaux à classer, sans étiquettes fournies au modèle."
+    columns:
+      - name: ticket_id
+        tests: [unique, not_null]
+
+  - name: fiches_publiables
+    description: "Fiches destinées aux clients et actuellement en vigueur."
+    columns:
+      - name: fiche_id
+        tests: [unique, not_null]
+      - name: version
+        tests: [not_null]
+      - name: contenu
+        tests: [not_null]

@@ -48,9 +48,11 @@ dbt docs generate --project-dir dbt --profiles-dir dbt && dbt docs serve --proje
 
 `dbt docs` montre la lignée : de quelle table brute vient chaque colonne.
 
-Déjà fait dans `dbt/models/staging/` : `stg_tickets`, `stg_clients`, `stg_agents`, `stg_jeu_de_test`. Lisez `stg_tickets.sql` : chaque correction y est commentée.
+Déjà fait dans `dbt/models/staging/` : `stg_tickets`, `stg_clients`, `stg_agents`, `stg_jeu_de_test` et `stg_base_connaissances`. Lisez `stg_tickets.sql` : chaque correction y est commentée.
 
-À vous : la table de staging de votre nouvelle ressource (`paiements`, `echanges` ou `base_connaissances`), ses tests, puis vos tables `marts/` pour la mission.
+Pour l'équipe Réponses, `marts/tickets_entrainement` et `marts/tickets_a_traiter` sont préparées. `marts/fiches_publiables` ne garde que les fiches de diffusion `client` au statut `en_vigueur`. Ce filtre de métadonnées ne remplace pas la relecture du contenu : vérifiez qu'il ne contient pas d'information interne ni d'instructions à suivre par le LLM avant de l'utiliser en réponse.
+
+Pour les autres missions : créez la table de staging de votre nouvelle ressource (`paiements` ou `echanges`), ses tests, puis vos tables `marts/`.
 
 Un test en échec (`ERROR`) bloque la suite de la chaîne, un avertissement (`WARN`) la laisse passer. Choisissez pour chaque test.
 
@@ -58,7 +60,28 @@ Un test en échec (`ERROR`) bloque la suite de la chaîne, un avertissement (`WA
 
 ## 4. Entraîner et suivre avec MLflow
 
-Partez du squelette : `cp modele/squelette_entrainer.py modele/entrainer.py`, puis complétez les « À FAIRE » (table, cible, colonnes, une deuxième approche, votre métrique). Il enregistre déjà chaque essai dans MLflow.
+Le script `modele/entrainer.py` compare une référence naïve, un TF-IDF de mots et un TF-IDF de caractères pour la catégorie et l'urgence. Il enregistre les essais dans MLflow, promeut un champion par cible et crée `sortie/soumission_jeu_de_test.csv`. La même fonction `service/texte.py` construit le texte d'entrée pour l'entraînement et le futur service.
+
+La décision de sélection est le F1 macro pour la catégorie et le rappel de la classe `haute` pour l'urgence ; la précision de cette classe est aussi enregistrée pour rendre visibles les fausses alertes.
+
+Sur le VPS, après activation de l'environnement Python et chargement de `.env`, lancez `python modele/entrainer.py`. Le script réserve 20 % des données étiquetées pour la validation ; le jeu de test n'est lu qu'après la sélection et la promotion des modèles. Les fichiers de modèles et de soumission sont ignorés par Git.
+
+Pour lancer les tests unitaires : `python -m unittest discover -s tests`.
+
+### Résultats de l'exécution R5 (1er décembre 2026)
+
+Les résultats ci-dessous viennent d'un split stratifié fixe : 3 958 tickets pour l'entraînement et 990 pour la validation, par cible. Ils ne mesurent pas la performance sur le jeu de test, dont les 800 lignes ont uniquement reçu des prédictions.
+
+| Cible | Approche | Exactitude | F1 macro | Rappel `haute` | Précision `haute` |
+|---|---|---:|---:|---:|---:|
+| Catégorie | Référence naïve | 0,211 | 0,039 | n/a | n/a |
+| Catégorie | TF-IDF mots | 0,897 | 0,891 | n/a | n/a |
+| Catégorie | TF-IDF caractères | 0,893 | 0,888 | n/a | n/a |
+| Urgence | Référence naïve | 0,599 | 0,250 | 0,000 | 0,000 |
+| Urgence | TF-IDF mots | 0,881 | 0,871 | 0,900 | 0,850 |
+| Urgence | TF-IDF caractères | 0,877 | 0,867 | 0,900 | 0,850 |
+
+Le champion catégorie est le TF-IDF mots (F1 macro 0,891). Pour l'urgence, les deux approches ont le même rappel `haute` ; la version caractères a été retenue au départage par numéro de version MLflow. La soumission a été créée, mais doit encore être envoyée au formateur pour obtenir une évaluation indépendante.
 
 Ce qu'il fait, en résumé :
 
@@ -110,3 +133,17 @@ Un script `tourner.sh` enchaîne ingestion, `dbt build` et votre traitement. Lan
 | Données | staging de la nouvelle ressource, tests dbt, tables `marts/`, `dbt docs` |
 | Modèle | au moins deux approches comparées dans MLflow, la métrique de décision justifiée, un champion |
 | Exploitation | le service dans Docker, `/stats`, la chaîne en cron, la détection de dérive |
+
+## 5. Service FastAPI (R6)
+
+Le service (`service/app.py`) classe un ticket et prépare un **brouillon** de réponse. Il ne lit jamais DuckDB : il charge `service/modeles/*.joblib` (écrits par `modele/entrainer.py`) et `service/donnees/fiches_publiables.json`.
+
+```bash
+python chaine/exporter_fiches.py     # fiches publiables -> JSON (écarte KB-081/042/043, retire les commentaires HTML)
+./lancer_service.sh                  # construit l'image, relance le conteneur, vérifie /sante
+curl -s localhost:8000/classer -H 'Content-Type: application/json' -d '{"objet":"…","texte":"…","canal":"email"}'
+```
+
+Routes : `GET /sante`, `POST /classer`, `POST /repondre`, `GET /stats`. Toute réponse porte `statut: a_valider` : rien ne part vers un client. Sans fiche pertinente, le LLM n'est pas appelé (`a_traiter_par_un_conseiller`). Après une promotion de modèle, relancer `./lancer_service.sh`.
+
+Tests (LLM simulé, données synthétiques) : `python -m unittest discover -s tests -t .` ; les tests de routes demandent `fastapi` et `httpx`.
